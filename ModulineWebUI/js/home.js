@@ -165,8 +165,9 @@ async function set_passkey() {
     alert_class_switch(result, "info");
     return;
   }
-  if (!(pass1.value.length > 6)) {
-    result.innerText = "Could not change password: must be longer than 6 characters.";
+  // The server checks the same (MIN_PASSKEY_LENGTH in app.py) and refuses the factory default.
+  if (pass1.value.length < 8) {
+    result.innerText = "Could not change password: use at least 8 characters.";
     alert_class_switch(result, "info");
     return;
   }

@@ -24,7 +24,9 @@ The package is a `Architecture: all` Debian package — pure Python, no compiled
 - `/usr/bin/go-web-ui` — a tiny shim that imports and calls `ModulineWebUI.__main__.execute_script`.
 - `/usr/bin/go-print-dtcs` — companion DTC-print helper, imports `ModulineWebUI.diag.print_errors`.
 - `/usr/lib/systemd/system/go-web-ui.service` — systemd unit.
-- `/etc/go_webui.conf` — INI-style config (listen address/port, pass-hash, service blacklist, optional SSL).
+- `/usr/share/go-web-ui/go_webui.conf` — the default config (from `debian/go_webui.conf`).
+
+`/etc/go_webui.conf` (INI-style: listen address/port, pass-hash, service blacklist, optional SSL) is **not** a file of the package since v2.2.3. `postinst` creates it from the default when it is missing and sets mode 600; `preinst` keeps a copy aside (`/etc/go_webui.conf.dpkg-keep`) because on the upgrade from ≤ v2.2.2 dpkg removes it as an obsolete package file; `postrm purge` removes it. Never ship it in the package again, also not as a conffile: an upgrade must never touch the passkey of a controller.
 
 CI (`.github/workflows/build-package.yml`) triggers on `v*` tags, constructs the `.deb` manually with `dpkg-deb`, publishes a GitHub Release, and dispatches an index rebuild to the GOcontroll apt repo. The tag drives the package version — keep `README.md` Changelog, `ModulineWebUI.__version__`, and the tag in sync. The CI also `sed`-patches `__version__` from the tag at build time so the .deb's Version, the apt index, and the runtime constant cannot drift apart for tagged releases.
 
@@ -74,7 +76,7 @@ go-web-ui --passkey test
 
 ### Auth model
 
-The user logs in with a passkey (default "Moduline"); the SHA-256 hash is stored in `/etc/go_webui.conf`. Successful login mints a random token, stored both in the session and in an in-memory `tokens` list (`app.py`). Tokens are lost on restart — every login session is therefore tied to a single server lifetime. Every `/api/...` route is wrapped in `@with_session @auth` which redirects to `/` if the session token is unknown.
+The user logs in with a passkey (default "Moduline"); the SHA-256 hash is stored in `/etc/go_webui.conf` and compared with `hmac.compare_digest`. `/login` is rate limited per TCP peer address (`LOGIN_*` constants and `_login_failures` in `app.py`, v2.2.3): 1 s delay per failure, lockout from the fifth failure (60 s doubling to 900 s, answered with `429` without checking the passkey), failures logged at WARNING. Use `req.client_addr`, never a forwarded-for header. `/api/set_passkey` refuses fewer than 8 characters and the factory default. Successful login mints a random token, stored both in the session and in an in-memory `tokens` list (`app.py`). Tokens are lost on restart — every login session is therefore tied to a single server lifetime. Every `/api/...` route is wrapped in `@with_session @auth` which redirects to `/` if the session token is unknown.
 
 There is no CSRF protection beyond the auth wrapper. Endpoints that mutate state (`/api/save_module_config`, `/api/set_module_enabled`, etc.) accept JSON bodies and rely on the session cookie + same-origin policy.
 
@@ -110,7 +112,7 @@ Per-slot `enabled` boolean controls whether `go-hardware-driver` touches the mod
 
 | Path | Direction | Notes |
 |---|---|---|
-| `/etc/go_webui.conf` | r/w | INI-ish (parsed line-by-line in `conf.py`). Stores pass-hash, listen address/port, service blacklist, SSL paths. |
+| `/etc/go_webui.conf` | r/w | INI-ish (parsed line-by-line in `conf.py`, `CONF_PATH`). Stores pass-hash, listen address/port, service blacklist, SSL paths. `write_conf` keeps every line (comments, order, unknown keys) and writes atomically with mode 600. |
 | `/lib/firmware/gocontroll/modules.json` | r/w | Owned by `go-modules`; UI mutates only the user-editable subset. |
 | `/etc/gocontroll/config.json` | r/w | Application configuration (Configuration tab). |
 | `/etc/gocontroll/parameters.js` | r/w | Env vars exposed to downstream apps. |

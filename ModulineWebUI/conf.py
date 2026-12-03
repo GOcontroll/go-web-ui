@@ -1,9 +1,16 @@
 import hashlib
+import os
+
+# The configuration of the web UI. Since v2.2.3 the package no longer ships this file: postinst
+# creates it from /usr/share/go-web-ui/go_webui.conf when it is missing and keeps it across
+# upgrades (until v2.2.2 every upgrade overwrote it, so the passkey went back to "Moduline").
+# It holds the passkey hash, so it is written with mode 600.
+CONF_PATH = "/etc/go_webui.conf"
 
 
 def get_conf() -> dict:
     conf = {}
-    with open("/etc/go_webui.conf", "r") as conf_file:
+    with open(CONF_PATH, "r") as conf_file:
         for line in conf_file.readlines():
             if line.startswith("#"):
                 continue
@@ -14,7 +21,9 @@ def get_conf() -> dict:
 
 
 def create_default_conf():
-    with open("/etc/go_webui.conf", "x") as conf_file:
+    # O_EXCL: never overwrite an existing configuration (same as the old "x" mode).
+    fd = os.open(CONF_PATH, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w") as conf_file:
         default_hash = hashlib.sha256("Moduline".encode()).hexdigest()
         conf_file.write(f"""
 #the ip the server listens on
@@ -45,8 +54,38 @@ def modify_conf(key: str, val: str):
 
 
 def write_conf(conf: dict):
-    with open("/etc/go_webui.conf", "w") as conf_file:
-        for key, value in conf.items():
-            if key in ["ip", "port", "ssl_gen", "ssl_cert", "ssl_key", "pass_hash"]:
-                conf_file.write(f"{key}={value}\n")
-            pass
+    """Write conf back to CONF_PATH.
+
+    Every line of the existing file stays where it is: comments, the order of the keys and keys this
+    function does not know. A key in conf replaces the value on its line; a key that is not in the
+    file yet is appended. Until v2.2.3 only six fixed keys were written back, so a passkey change
+    through the UI dropped service_blacklist and every comment.
+
+    The file is written next to the original and moved into place (os.replace), with mode 600:
+    it holds the passkey hash.
+    """
+    lines = []
+    written = set()
+    try:
+        with open(CONF_PATH, "r") as conf_file:
+            for line in conf_file.read().splitlines():
+                key = None
+                if not line.startswith("#") and "=" in line:
+                    key = line.split("=", 1)[0].strip().lower()
+                if key in conf and key not in written:
+                    lines.append(f"{key}={conf[key]}")
+                    written.add(key)
+                else:
+                    lines.append(line)
+    except FileNotFoundError:
+        pass
+    for key, value in conf.items():
+        if key not in written:
+            lines.append(f"{key}={value}")
+
+    tmp_path = CONF_PATH + ".tmp"
+    fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as conf_file:
+        conf_file.write("\n".join(lines) + "\n")
+    os.chmod(tmp_path, 0o600)  # O_CREAT does not change the mode of a leftover .tmp
+    os.replace(tmp_path, CONF_PATH)

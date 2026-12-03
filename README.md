@@ -14,9 +14,26 @@ Web-based configuration UI for GOcontroll Moduline controllers.
 
 The web server listens on port 5000 by default and is secured with a passkey.
 
+## Login protection
+
+Every failed login waits one second before it is answered. After five failed
+attempts from the same address, that address is locked out for 60 seconds; every
+further failure doubles the lockout, up to 15 minutes. While locked out the login
+answers `429` without checking the passkey. A successful login clears the address,
+and failures older than an hour are forgotten. Failed attempts and lockouts are
+logged (journal and `/var/log/go_webui.log`). Behind the Cloudflare tunnel all
+clients share `127.0.0.1`, which is protected by Cloudflare Access.
+
+A new passkey set in the UI must have at least 8 characters and may not be the
+factory default `Moduline`.
+
 ## Configuration
 
-The configuration file is located at `/etc/go_webui.conf`:
+The configuration file is located at `/etc/go_webui.conf`. It is created from
+`/usr/share/go-web-ui/go_webui.conf` on the first install and is **kept on every
+upgrade**; it is readable by root only (mode 600). `apt purge go-web-ui` removes it.
+Up to v2.2.2 the file was part of the package and every upgrade overwrote it,
+setting the passkey back to `Moduline`.
 
 ```ini
 # IP the server listens on
@@ -47,6 +64,25 @@ go-web-ui --passkey test
 ```
 
 ## Changelog
+
+### v2.2.3
+Security fixes from the penetration test of the Moduline L4 (NHL Stenden, October 2026).
+- Package: `/etc/go_webui.conf` is no longer a file of the package, so an upgrade
+  no longer overwrites it and no longer puts the passkey back to `Moduline`. The
+  default lives in `/usr/share/go-web-ui/go_webui.conf`; `postinst` creates
+  `/etc/go_webui.conf` from it only when it is missing. On the upgrade from v2.2.2
+  or older, `preinst` keeps the existing file aside, because dpkg removes it as an
+  obsolete package file, and `postinst` puts it back. The file is now mode 600
+  (was 644); `purge` removes it.
+- Login: brute-force protection (see *Login protection*): one second delay per
+  failed attempt, lockout per address after five failures (60 s, doubling up to
+  15 min, `429`), logging of failed attempts, constant-time comparison of the hash.
+- Changing the passkey: at least 8 characters (the page and the server), the
+  factory default is refused, and a save error is reported instead of an
+  unhandled exception (`except A or B` caught only the first).
+- Writing `/etc/go_webui.conf` keeps every line: `service_blacklist`, comments and
+  unknown keys were dropped on a passkey change. The file is written atomically
+  with mode 600.
 
 ### v2.2.2
 - Package: `go-web-ui.service` is enabled on a first install only. An upgrade

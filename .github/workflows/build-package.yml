@@ -33,7 +33,7 @@ jobs:
                    "${BUILD}/usr/bin" \
                    "${BUILD}/usr/lib/python3/dist-packages" \
                    "${BUILD}/usr/lib/systemd/system" \
-                   "${BUILD}/etc" \
+                   "${BUILD}/usr/share/go-web-ui" \
                    "${DIST}"
 
           # Pin the runtime version field to the tag so /api/get_webui_version
@@ -61,8 +61,11 @@ jobs:
           install -Dm644 debian/go-web-ui.service \
             "${BUILD}/usr/lib/systemd/system/go-web-ui.service"
 
+          # The default configuration, not /etc/go_webui.conf itself (v2.2.3): a file in /etc that
+          # is part of the package is overwritten on every upgrade, which put the passkey back to
+          # "Moduline". postinst creates /etc/go_webui.conf from this copy when it is missing.
           install -Dm644 debian/go_webui.conf \
-            "${BUILD}/etc/go_webui.conf"
+            "${BUILD}/usr/share/go-web-ui/go_webui.conf"
 
           cat > "${BUILD}/DEBIAN/control" << CONTROL
           Package: ${PACKAGE}
@@ -78,11 +81,48 @@ jobs:
            services, read diagnostic trouble codes, and monitor controller status.
           CONTROL
 
+          # --- DEBIAN/preinst ---------------------------------------------------
+          # Up to v2.2.2 /etc/go_webui.conf was a file of the package (not a conffile). On the
+          # upgrade to a version without it, dpkg removes it as an obsolete package file, and with
+          # it the passkey of the controller. Keep a copy aside; postinst puts it back.
+          cat > "${BUILD}/DEBIAN/preinst" << 'PREINST'
+          #!/bin/bash
+          set -e
+          CONF=/etc/go_webui.conf
+          KEEP=/etc/go_webui.conf.dpkg-keep
+          case "$1" in
+              install|upgrade)
+                  if [ -f "$CONF" ]; then
+                      cp -p "$CONF" "$KEEP"
+                  fi
+                  ;;
+              abort-upgrade|abort-install)
+                  # dpkg has put the old files back; the copy is only needed when it has not.
+                  if [ -f "$KEEP" ] && [ ! -f "$CONF" ]; then
+                      mv -f "$KEEP" "$CONF"
+                  fi
+                  rm -f "$KEEP"
+                  ;;
+          esac
+          PREINST
+          chmod 755 "${BUILD}/DEBIAN/preinst"
+
           cat > "${BUILD}/DEBIAN/postinst" << 'POSTINST'
           #!/bin/bash
           set -e
+          CONF=/etc/go_webui.conf
+          KEEP=/etc/go_webui.conf.dpkg-keep
           case "$1" in
               configure)
+                  # The configuration of the controller always wins: the copy preinst kept, else
+                  # the file that is there, else the default (a first install).
+                  if [ -f "$KEEP" ]; then
+                      mv -f "$KEEP" "$CONF"
+                  elif [ ! -f "$CONF" ]; then
+                      install -m 600 /usr/share/go-web-ui/go_webui.conf "$CONF"
+                  fi
+                  # It holds the passkey hash: root only (was 644 up to v2.2.2).
+                  chmod 600 "$CONF"
                   systemctl daemon-reload
                   # Enable on a first install only ($2, the previously
                   # configured version, is empty). On an upgrade the service
@@ -117,6 +157,8 @@ jobs:
               purge)
                   find /etc/systemd/system -type l -path '*.wants/*' \
                       -name go-web-ui.service -delete 2>/dev/null || true
+                  # Not a file of the package since v2.2.3, so dpkg does not remove it itself.
+                  rm -f /etc/go_webui.conf /etc/go_webui.conf.dpkg-keep /etc/go_webui.conf.tmp
                   systemctl daemon-reload || true
                   ;;
           esac
